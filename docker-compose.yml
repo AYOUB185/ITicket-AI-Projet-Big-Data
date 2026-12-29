@@ -1,0 +1,282 @@
+# =====================================================================
+# ITicket AI — Architecture Lambda + Medallion (Bronze / Silver / Gold)
+# Démarrage :  cp .env.example .env  &&  make up
+# Gouvernance (OpenMetadata, lourd) : make governance-up
+# =====================================================================
+name: iticket-ai
+
+x-spark-env: &spark-env
+  ITICKET_LAKE: /lakehouse
+  ITICKET_PG_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+  ITICKET_PG_USER: ${POSTGRES_USER}
+  ITICKET_PG_PASSWORD: ${POSTGRES_PASSWORD}
+  ITICKET_KAFKA: kafka:9092
+  PSEUDO_SECRET: ${PSEUDO_SECRET}
+
+services:
+  # ------------------------------------------------------------ Sources
+  postgres:
+    image: postgres:16.4
+    restart: unless-stopped
+    command: >
+      postgres -c wal_level=logical -c max_replication_slots=4
+               -c max_wal_senders=4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      DEBEZIUM_USER: ${DEBEZIUM_USER}
+      DEBEZIUM_PASSWORD: ${DEBEZIUM_PASSWORD}
+      READER_USER: ${READER_USER}
+      READER_PASSWORD: ${READER_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./infra/postgres/00-init.sh:/docker-entrypoint-initdb.d/00-init.sh:ro
+      - ./infra/postgres/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./infra/postgres/02-grants.sh:/docker-entrypoint-initdb.d/02-grants.sh:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.8.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes: [kafka-data:/var/lib/kafka/data]
+    ports: ["29092:29092"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 15s
+      retries: 10
+
+  connect:
+    image: quay.io/debezium/connect:2.7.3.Final
+    restart: unless-stopped
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: iticket-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      # Secrets externalisés : ${file:...} résolu par le FileConfigProvider
+      CONNECT_CONFIG_PROVIDERS: file
+      CONNECT_CONFIG_PROVIDERS_FILE_CLASS: org.apache.kafka.common.config.provider.FileConfigProvider
+    volumes:
+      - ./infra/debezium/secrets.properties:/kafka/secrets/debezium.properties:ro
+    ports: ["8083:8083"]
+
+  connect-init:
+    image: curlimages/curl:8.10.1
+    depends_on: [connect]
+    volumes: [./infra/debezium:/cfg:ro]
+    entrypoint: ["/bin/sh", "/cfg/register.sh"]
+    restart: "no"
+
+  # ------------------------------------------------------------ Traitement
+  spark-master:
+    build: {context: ., dockerfile: infra/spark/Dockerfile}
+    image: iticket/spark:1.0
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    environment:
+      <<: *spark-env
+      SPARK_NO_DAEMONIZE: "true"
+    ports: ["8080:8080", "7077:7077"]
+    volumes: [lakehouse:/lakehouse, ./data:/data]
+
+  spark-worker:
+    image: iticket/spark:1.0
+    depends_on: [spark-master]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      <<: *spark-env
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY}
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES}
+    ports: ["8081:8081"]
+    volumes: [lakehouse:/lakehouse, ./data:/data]
+
+  # Chemin "speed" de la Lambda : service continu (Kafka -> Bronze -> candidats -> Silver/Gold)
+  spark-streaming:
+    image: iticket/spark:1.0
+    restart: unless-stopped
+    depends_on: [spark-master, spark-worker, kafka]
+    environment: *spark-env
+    command: >
+      /opt/spark/bin/spark-submit --master spark://spark-master:7077
+      --conf spark.cores.max=1 --conf spark.executor.memory=1g
+      --conf spark.driver.host=spark-streaming --conf spark.driver.bindAddress=0.0.0.0
+      --conf spark.ui.prometheus.enabled=true --conf spark.metrics.namespace=iticket
+      --conf spark.sql.streaming.metricsEnabled=true
+      --conf spark.metrics.conf=/opt/spark/conf/metrics.properties
+      --class ma.emsi.iticket.streaming.CdcStreamJob /opt/iticket/iticket-spark.jar
+    ports: ["4040:4040"]
+    volumes: [lakehouse:/lakehouse]
+
+  # Great Expectations sur les micro-lots CDC (Python, contrôle avant admission en Silver)
+  gx-validator:
+    build: {context: ., dockerfile: quality/Dockerfile}
+    image: iticket/gx:1.0
+    restart: unless-stopped
+    environment:
+      ITICKET_LAKE: /lakehouse
+      PUSHGATEWAY_URL: pushgateway:9091
+      GX_PROJECT_DIR: /lakehouse/quality/gx_project_stream
+    command: ["python", "-m", "quality.gx_validate", "--mode", "stream", "--poll-seconds", "10"]
+    volumes: [lakehouse:/lakehouse]
+
+  # ------------------------------------------------------------ MLOps
+  mlflow:
+    build: {context: ., dockerfile: mlops/Dockerfile.mlflow}
+    image: iticket/mlflow:1.0
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000 --workers 1
+      --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/mlflow
+      --artifacts-destination /mlartifacts --serve-artifacts
+    ports: ["5000:5000"]
+    volumes: [mlflow-artifacts:/mlartifacts]
+
+  airflow:
+    build: {context: ., dockerfile: infra/airflow/Dockerfile}
+    image: iticket/airflow:1.0
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      spark-master: {condition: service_started}
+    environment:
+      <<: *spark-env
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__METRICS__STATSD_ON: "true"
+      AIRFLOW__METRICS__STATSD_HOST: statsd-exporter
+      AIRFLOW__METRICS__STATSD_PORT: "9125"
+      AIRFLOW__METRICS__STATSD_PREFIX: airflow
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      PUSHGATEWAY_URL: pushgateway:9091
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME}
+      KAGGLE_KEY: ${KAGGLE_KEY}
+      SPARK_MASTER: spark://spark-master:7077
+      CONNECT_URL: http://connect:8083
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./quality:/opt/iticket/quality
+      - ./mlops:/opt/iticket/mlops
+      - ./scripts:/opt/iticket/scripts
+      - ./data:/data
+      - lakehouse:/lakehouse
+      - airflow-logs:/opt/airflow/logs
+    ports: ["8088:8080"]
+
+  # ------------------------------------------------------------ Restitution
+  app:
+    build: {context: ., dockerfile: app/Dockerfile}
+    image: iticket/app:1.0
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PG_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      APP_ADMIN_EMAIL: ${APP_ADMIN_EMAIL}
+      APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD}
+      PSEUDO_SECRET: ${PSEUDO_SECRET}
+    ports: ["8501:8501"]
+
+  # ------------------------------------------------------------ Monitoring
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9090:9090"]
+
+  pushgateway:
+    image: prom/pushgateway:v1.10.0
+    restart: unless-stopped
+    ports: ["9091:9091"]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    restart: unless-stopped
+    depends_on: [kafka]
+    command: ["--kafka.server=kafka:9092"]
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+
+  statsd-exporter:
+    image: prom/statsd-exporter:v0.27.1
+    restart: unless-stopped
+    volumes: [./infra/prometheus/statsd_mapping.yml:/tmp/mapping.yml:ro]
+    command: ["--statsd.mapping-config=/tmp/mapping.yml"]
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    restart: unless-stopped
+    privileged: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  # Exporter maison : état du connecteur Debezium + santé des services + fraîcheur Gold
+  iticket-exporter:
+    build: {context: ., dockerfile: monitoring/Dockerfile}
+    image: iticket/exporter:1.0
+    restart: unless-stopped
+    environment:
+      CONNECT_URL: http://connect:8083
+      PG_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    restart: unless-stopped
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+
+volumes:
+  pg-data:
+  kafka-data:
+  lakehouse:
+  mlflow-artifacts:
+  airflow-logs:

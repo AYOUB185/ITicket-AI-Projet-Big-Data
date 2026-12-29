@@ -1,0 +1,55 @@
+services:
+  spark-master:
+    build:
+      context: .
+      dockerfile: infra/spark/Dockerfile.lite
+    mem_limit: 2g
+    cpus: 2.0
+    environment:
+      SPARK_LOCAL_IP: "0.0.0.0"
+      ITICKET_LOG_LEVEL: WARN
+      ITICKET_LAKE_FORMAT: delta
+
+  spark-worker:
+    mem_limit: 1536m
+    cpus: 2.0
+    environment:
+      SPARK_WORKER_MEMORY: 1g
+      SPARK_WORKER_CORES: "2"
+
+  postgres:
+    mem_limit: 384m
+    cpus: 1.0
+
+  kafka:
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+
+  connect:
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+
+  gx-validator:
+    mem_limit: 768m
+    cpus: 1.0
+
+  mlflow:
+    mem_limit: 512m
+    cpus: 1.0
+
+  app:
+    mem_limit: 512m
+    cpus: 1.0
+
+  prometheus:
+    mem_limit: 256m
+    cpus: 0.5
+
+  grafana:
+    mem_limit: 384m
+    cpus: 0.5
+

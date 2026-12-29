@@ -1,0 +1,66 @@
+# =====================================================================
+# Profil gouvernance : OpenMetadata (catalogue, schémas, propriétaires, lineage)
+# Lourd (~6 Go de RAM) : à lancer séparément.
+#   docker compose -f docker-compose.yml -f infra/openmetadata/docker-compose.governance.yml up -d
+# Versions épinglées : vérifier la compatibilité sur https://docs.open-metadata.org avant usage.
+# =====================================================================
+services:
+  om-mysql:
+    image: docker.getcollate.io/openmetadata/db:1.5.11
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+    volumes: [om-mysql:/var/lib/mysql]
+
+  om-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.4
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: -Xms1024m -Xmx1024m
+      xpack.security.enabled: "false"
+    volumes: [om-es:/usr/share/elasticsearch/data]
+
+  om-migrate:
+    image: docker.getcollate.io/openmetadata/server:1.5.11
+    command: "./bootstrap/openmetadata-ops.sh migrate"
+    environment: &om-env
+      DB_DRIVER_CLASS: com.mysql.cj.jdbc.Driver
+      DB_SCHEME: mysql
+      DB_HOST: om-mysql
+      DB_PORT: 3306
+      DB_USER: openmetadata_user
+      DB_USER_PASSWORD: openmetadata_password
+      OM_DATABASE: openmetadata_db
+      ELASTICSEARCH_HOST: om-elasticsearch
+      ELASTICSEARCH_PORT: 9200
+      SEARCH_TYPE: elasticsearch
+      SERVER_HOST_API_URL: http://openmetadata:8585/api
+      PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+    depends_on: [om-mysql, om-elasticsearch]
+    restart: "no"
+
+  openmetadata:
+    image: docker.getcollate.io/openmetadata/server:1.5.11
+    environment: *om-env
+    depends_on:
+      om-migrate: {condition: service_completed_successfully}
+    ports: ["8585:8585"]
+
+  # Ingestion des métadonnées PostgreSQL + publication API des tables Delta et du lineage
+  om-ingestion:
+    image: docker.getcollate.io/openmetadata/ingestion:1.5.11
+    depends_on: [openmetadata]
+    entrypoint: ["/bin/bash", "-c", "sleep 60 && pip install -q deltalake==0.22.3 && metadata ingest -c /cfg/postgres.yaml && python /cfg/publish_lakehouse_metadata.py"]
+    environment:
+      OM_HOST: http://openmetadata:8585/api
+      OM_JWT_TOKEN: ${OM_JWT_TOKEN:-}
+      READER_USER: ${READER_USER}
+      READER_PASSWORD: ${READER_PASSWORD}
+      ITICKET_LAKE: /lakehouse
+    volumes:
+      - ./infra/openmetadata:/cfg:ro
+      - lakehouse:/lakehouse:ro
+    restart: "no"
+
+volumes:
+  om-mysql:
+  om-es:

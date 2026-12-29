@@ -1,0 +1,27 @@
+services:
+  airflow:
+    build:
+      context: .
+      dockerfile: infra/airflow/Dockerfile.lite
+    image: iticket/airflow:1.0
+    mem_limit: 2560m
+    cpus: 2.0
+    init: true
+    entrypoint: [ "/bin/bash", "-c", "umask 0002; exec /opt/iticket/entrypoint.sh" ]
+    group_add:
+      - "185"
+    restart: "no"
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__METRICS__STATSD_ON: "false"
+      SPARK_MASTER: "local[2]"
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "1"
+      AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+      AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: "1"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"

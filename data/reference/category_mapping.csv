@@ -1,0 +1,5 @@
+# Mapping des catégories historiques ANONYMISÉES (Kaggle : "Category 1".."Category N") vers la taxonomie ITicket.
+# AUCUNE correspondance n'est inventée : seules les lignes validated=true (validées par l'encadrant / le métier)
+# sont appliquées. Les autres catégories restent NON_MAPPE dans Silver et Gold.
+# Taxonomie : MATERIEL, LOGICIEL, SYSTEME, RESEAU, SECURITE, COMPTES_ACCES, AUTRE
+category_raw,category_target,validated,validated_by

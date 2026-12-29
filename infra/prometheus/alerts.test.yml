@@ -1,0 +1,65 @@
+﻿rule_files:
+  - /etc/prometheus/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'iticket_connector_running'
+        values: '0+0x6'
+      - series: 'kafka_consumergroup_lag'
+        values: '1500+0x6'
+      - series: 'iticket_tickets_waiting_prediction'
+        values: '3+0x6'
+      - series: 'gx_rows_evaluated{source="kaggle"}'
+        values: '100+0x6'
+      - series: 'gx_rows_rejected{source="kaggle"}'
+        values: '10+0x6'
+      - series: 'iticket_airflow_task_failed{dag="test_dag",task="test_task"}'
+        values: '1+0x6'
+      - series: 'iticket_service_up{service="connect"}'
+        values: '0+0x6'
+
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: DebeziumConnecteurArrete
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Le connecteur Debezium n'est pas RUNNING"
+
+      - eval_time: 6m
+        alertname: RetardConsommateurKafka
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Retard consommateur Kafka élevé"
+
+      - eval_time: 6m
+        alertname: TicketsSansPrediction
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Des tickets attendent une prédiction depuis plus de 2 minutes"
+
+      - eval_time: 6m
+        alertname: TauxRejetGXEleve
+        exp_alerts:
+          - exp_labels: {source: kaggle, severity: warning}
+            exp_annotations:
+              summary: "Plus de 5 % de lignes rejetées par Great Expectations"
+
+      - eval_time: 6m
+        alertname: TacheAirflowEnEchec
+        exp_alerts:
+          - exp_labels: {dag: test_dag, task: test_task, severity: warning}
+            exp_annotations:
+              summary: "Une tâche Airflow a échoué (test_dag.test_task)"
+
+      - eval_time: 6m
+        alertname: ServiceIndisponible
+        exp_alerts:
+          - exp_labels: {service: connect, severity: critical}
+            exp_annotations:
+              summary: "Service connect indisponible"

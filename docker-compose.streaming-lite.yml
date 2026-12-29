@@ -1,0 +1,32 @@
+services:
+  spark-streaming:
+    mem_limit: 1792m
+    cpus: 2.0
+    restart: "no"
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - "local[2]"
+      - --driver-memory
+      - 1g
+      - --conf
+      - spark.sql.shuffle.partitions=8
+      - --conf
+      - spark.default.parallelism=2
+      - --conf
+      - spark.ui.prometheus.enabled=true
+      - --conf
+      - spark.metrics.namespace=iticket
+      - --conf
+      - spark.sql.streaming.metricsEnabled=true
+      - --conf
+      - spark.hadoop.fs.permissions.umask-mode=002
+      - --conf
+      - spark.metrics.conf=/opt/spark/conf/metrics.properties
+      - --class
+      - ma.emsi.iticket.streaming.CdcStreamJob
+      - /opt/iticket/iticket-spark.jar
+      - --trigger
+      - "30 seconds"
+      - --max-offsets
+      - "1000"

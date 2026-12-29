@@ -1,0 +1,40 @@
+# Secrets
+.env
+infra/debezium/secrets.properties
+# Données (le dépôt ne contient pas le jeu Kaggle : voir scripts/acquire_kaggle.py)
+data/raw/*
+!data/raw/.gitkeep
+data/test_events/*
+!data/test_events/.gitkeep
+# Build / runtime
+spark-jobs/target/
+spark-jobs/project/target/
+spark-jobs/project/project/
+.bsp/
+.metals/
+.idea/
+__pycache__/
+*.pyc
+.pytest_cache/
+mlruns/
+lakehouse/
+*.log
+
+# Sauvegardes locales
+*.bak*
+*.before-*
+*.backup
+
+# Secrets
+.env
+.env.*
+!.env.example
+infra/debezium/secrets.properties
+
+# Cache Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Identifiants Kaggle
+kaggle.json

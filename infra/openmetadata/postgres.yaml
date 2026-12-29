@@ -1,0 +1,29 @@
+# Ingestion OpenMetadata : métadonnées des tables PostgreSQL (opérationnel + gold publié)
+# Utilise le rôle LECTURE SEULE (moindre privilège). Le jeton JWT de l'ingestion-bot se récupère
+# dans OpenMetadata > Settings > Bots > ingestion-bot, puis OM_JWT_TOKEN dans .env.
+source:
+  type: postgres
+  serviceName: iticket-postgres
+  serviceConnection:
+    config:
+      type: Postgres
+      username: ${READER_USER}
+      authType:
+        password: ${READER_PASSWORD}
+      hostPort: postgres:5432
+      database: iticket
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      schemaFilterPattern:
+        includes: ["public", "gold"]
+      includeViews: true
+sink:
+  type: metadata-rest
+  config: {}
+workflowConfig:
+  openMetadataServerConfig:
+    hostPort: http://openmetadata:8585/api
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${OM_JWT_TOKEN}

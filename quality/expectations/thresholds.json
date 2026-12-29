@@ -1,0 +1,12 @@
+{
+  "_commentaire": "Seuils de complétude à (re)définir APRÈS l'EDA (rapport quality/profiling). Valeurs initiales prudentes.",
+  "completeness_mostly": {
+    "opened_at": 0.99,
+    "impact": 0.99,
+    "urgency": 0.99,
+    "category_raw": 0.95,
+    "contact_type": 0.95,
+    "assignment_group": 0.80
+  },
+  "max_reject_rate_alert": 0.05
+}

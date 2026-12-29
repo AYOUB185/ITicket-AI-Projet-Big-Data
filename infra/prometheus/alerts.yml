@@ -1,0 +1,31 @@
+groups:
+  - name: iticket
+    rules:
+      - alert: DebeziumConnecteurArrete
+        expr: iticket_connector_running == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Le connecteur Debezium n'est pas RUNNING"}
+      - alert: RetardConsommateurKafka
+        expr: sum(kafka_consumergroup_lag) > 1000
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Retard consommateur Kafka élevé"}
+      - alert: TicketsSansPrediction
+        expr: iticket_tickets_waiting_prediction > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Des tickets attendent une prédiction depuis plus de 2 minutes"}
+      - alert: TauxRejetGXEleve
+        expr: (gx_rows_rejected / clamp_min(gx_rows_evaluated, 1)) > 0.05
+        labels: {severity: warning}
+        annotations: {summary: "Plus de 5 % de lignes rejetées par Great Expectations"}
+      - alert: TacheAirflowEnEchec
+        expr: iticket_airflow_task_failed == 1
+        labels: {severity: warning}
+        annotations: {summary: "Une tâche Airflow a échoué ({{ $labels.dag }}.{{ $labels.task }})"}
+      - alert: ServiceIndisponible
+        expr: iticket_service_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Service {{ $labels.service }} indisponible"}
